@@ -151,7 +151,13 @@ GeomImage <- ggproto("GeomImage", Geom,
                                            .fun = NULL, image_fun = NULL,
                                            hjust=0.5, nudge_x = 0, nudge_y = 0, asp=1,
                                            use_cache=TRUE, width = NULL, height = NULL) {
+                         if (is.null(data) || nrow(data) == 0L) {
+                             return(zeroGrob())
+                         }
                          data <- GeomImage$make_image_data(data, panel_params, coord, .fun, nudge_x, nudge_y)
+                         if (is.null(data) || nrow(data) == 0L) {
+                             return(zeroGrob())
+                         }
 
                          GeomImage$draw_grobs(data, panel_params, coord, by,
                                               image_fun, hjust, asp, use_cache,
@@ -163,7 +169,10 @@ GeomImage <- ggproto("GeomImage", Geom,
                      draw_grobs = function(data, panel_params, coord, by, image_fun = NULL,
                                            hjust=0.5, asp=1, use_cache=TRUE,
                                            width = NULL, height = NULL) {
-                         adjs <- GeomImage$build_adjust(data, panel_params, by)
+                         if (is.null(data) || nrow(data) == 0L) {
+                             return(zeroGrob())
+                         }
+                         adjs <- GeomImage$build_adjust(data, panel_params, by, coord = coord, asp = asp)
                          widths <- resolve_image_dimension(
                              if ("width" %in% names(data)) data$width else NULL,
                              width,
@@ -179,43 +188,55 @@ GeomImage <- ggproto("GeomImage", Geom,
                          } else {
                              NULL
                          }
-                         prepared_images <- prepare_image_batch(
+                         batch <- prepare_image_batch(
                              img = data$image,
                              colour = if ("colour" %in% names(data)) data$colour else NULL,
                              opacity = if ("alpha" %in% names(data)) data$alpha else 1,
                              angle = if ("angle" %in% names(data)) data$angle else 0,
                              image_fun = image_fun,
                              use_cache = use_cache,
-                             image_fun_key = image_fun_key
+                             image_fun_key = image_fun_key,
+                             return_keys = TRUE
                          )
+                         prepared_images <- batch$images
+                         batch_keys <- batch$keys
 
-                         ## rasterGrob() calls as.raster() on magick images;
-                         ## repeating that conversion for each row dominates
-                         ## large panels even after image preparation is batched.
-                         ## Reuse one raster per transformed image in this draw.
+                         ## rasterGrob() calls as.raster() and imageGrob() calls
+                         ## getAR2() (magick::image_info) on magick images; reuse
+                         ## both per distinct transform key from prepare_image_batch
+                         ## without re-fingerprinting each row.
                          raster_images <- new.env(hash = TRUE, parent = emptyenv())
+                         aspect_ratios <- new.env(hash = TRUE, parent = emptyenv())
                          grobs <- lapply(seq_len(nrow(data)), function(i){
                               ## a list column holds one image object per row
                               image <- image_at(data$image, i)
                               prepared_image <- prepared_images[[i]]
                               raster_image <- prepared_image
+                              prep_ar <- NA_real_
                               if (!is.null(prepared_image) &&
-                                  methods::is(prepared_image, "magick-image") &&
-                                  data$size[i] != Inf) {
-                                raster_key <- image_transform_key(
-                                  image_cache_key(image), data$angle[i],
-                                  data$colour[i], data$alpha[i], image_fun,
-                                  image_fun_key
-                                )
-                                if (exists(raster_key, envir = raster_images,
+                                  methods::is(prepared_image, "magick-image")) {
+                                raster_key <- batch_keys[[i]]
+                                if (exists(raster_key, envir = aspect_ratios,
                                            inherits = FALSE)) {
-                                  raster_image <- get(raster_key,
-                                                      envir = raster_images,
-                                                      inherits = FALSE)
+                                  prep_ar <- get(raster_key,
+                                                 envir = aspect_ratios,
+                                                 inherits = FALSE)
                                 } else {
-                                  raster_image <- as.raster(prepared_image)
-                                  assign(raster_key, raster_image,
-                                         envir = raster_images)
+                                  prep_ar <- getAR2(prepared_image)
+                                  assign(raster_key, prep_ar,
+                                         envir = aspect_ratios)
+                                }
+                                if (!is.na(data$size[i]) && data$size[i] != Inf) {
+                                  if (exists(raster_key, envir = raster_images,
+                                             inherits = FALSE)) {
+                                    raster_image <- get(raster_key,
+                                                        envir = raster_images,
+                                                        inherits = FALSE)
+                                  } else {
+                                    raster_image <- as.raster(prepared_image)
+                                    assign(raster_key, raster_image,
+                                           envir = raster_images)
+                                  }
                                 }
                               }
                               imageGrob(x = data$x[i],
@@ -235,12 +256,16 @@ GeomImage <- ggproto("GeomImage", Geom,
                                         height = heights[i],
                                         prepared_image = prepared_image,
                                         prepared = TRUE,
-                                        prepared_raster = raster_image
+                                        prepared_raster = raster_image,
+                                        prepared_ar = prep_ar
                               )
                              })
                          ggname("geom_image", gTree(children = do.call(gList, grobs)))
                      },
                      make_image_data = function(data, panel_params, coord, .fun, nudge_x = 0, nudge_y = 0,...){
+                         if (is.null(data) || nrow(data) == 0L) {
+                             return(NULL)
+                         }
                          data$x <- data$x + nudge_x
                          data$y <- data$y + nudge_y
                          data <- coord$transform(data, panel_params)
@@ -254,18 +279,16 @@ GeomImage <- ggproto("GeomImage", Geom,
                              return(data)
                          }
                      },
-                     build_adjust = function(data, panel_params, by){
-                         if (by=='height' && "y.range" %in% names(panel_params)) {
-                             adjs <- data$size / diff(panel_params$y.range)
-                         } else if (by == 'width' && "x.range" %in% names(panel_params)){
-                             adjs <- data$size / diff(panel_params$x.range)
-                         } else if ("r.range" %in% names(panel_params)) {
-                             adjs <- data$size / diff(panel_params$r.range)
-                         } else {
-                             adjs <- data$size
+                     build_adjust = function(data, panel_params, by, coord = NULL, asp = 1){
+                         n <- if (is.null(data)) 0L else nrow(data)
+                         if (n == 0L) {
+                             return(numeric(0))
                          }
-                         adjs[is.infinite(adjs)] <- 1
-                         return(adjs)
+                         adj_val <- asp * panel_aspect_ratio(coord, panel_params)
+                         if (!is.finite(adj_val) || adj_val <= 0) {
+                             adj_val <- 1
+                         }
+                         rep(adj_val, n)
                      },
                      non_missing_aes = c("size", "image"),
                      required_aes = c("x", "y"),
@@ -634,6 +657,12 @@ image_transform_key <- function(base_key, angle, colour, opacity, image_fun = NU
 .image_cache_prune <- function(item, policy, now) {
   values <- tryCatch(get_cache_item(item), error = function(e) NULL)
   if (is.null(values) || !length(values)) return(values)
+  item_ttl <- if (identical(item, .IMAGE_CACHE_ITEM)) policy$base_ttl else policy$transform_ttl
+  finite_flag <- paste0(item, "_finite_ttl")
+  has_finite <- isTRUE(get0(finite_flag, envir = .IMAGE_CACHE_META, ifnotfound = FALSE))
+  if (!is.finite(item_ttl) && !has_finite) {
+    return(values)
+  }
   # Let yulab.utils remove entries written with its native TTL wrapper.
   for (key in names(values)) tryCatch(get_cache_element(item, key), error = function(e) NULL)
   values <- tryCatch(get_cache_item(item), error = function(e) NULL)
@@ -653,12 +682,19 @@ image_transform_key <- function(base_key, angle, colour, opacity, image_fun = NU
     metadata <- metadata[intersect(names(metadata), names(values))]
     .image_cache_meta_set(item, metadata)
   }
+  still_finite <- any(vapply(metadata, function(entry) {
+    !is.null(entry) && is.finite(entry$expires)
+  }, logical(1)))
+  assign(finite_flag, still_finite, envir = .IMAGE_CACHE_META)
   values
 }
 
 .image_cache_touch <- function(item, key, ttl, now, reset = FALSE, bytes = NULL) {
   metadata <- .image_cache_meta_get(item)
   entry <- metadata[[key]]
+  if (is.finite(ttl)) {
+    assign(paste0(item, "_finite_ttl"), TRUE, envir = .IMAGE_CACHE_META)
+  }
   if (is.null(entry) || reset) {
     expires <- if (is.finite(ttl)) now + ttl else Inf
     entry <- list(created = now, last_access = now, expires = expires,
@@ -673,6 +709,9 @@ image_transform_key <- function(base_key, angle, colour, opacity, image_fun = NU
 
 .image_cache_enforce_capacity <- function(item, capacity, eviction, now, ttl,
                                           bytes = Inf) {
+  if (!is.finite(capacity) && !is.finite(bytes)) {
+    return(invisible(NULL))
+  }
   values <- .image_cache_prune(item, .image_cache_policy(), now)
   if (is.null(values) || !length(values) || eviction == "none")
     return(invisible(NULL))
@@ -736,11 +775,12 @@ cache_set_image <- function(key, value, use_cache = TRUE) {
   now <- .image_cache_now(policy)
   tryCatch(update_cache_item(.IMAGE_CACHE_ITEM, stats::setNames(list(value), key)),
            error = function(e) return(invisible(NULL)))
-    .image_cache_touch(.IMAGE_CACHE_ITEM, key, policy$base_ttl, now,
-                     reset = TRUE, bytes = value)
+  need_bytes <- is.finite(policy$base_bytes)
+  .image_cache_touch(.IMAGE_CACHE_ITEM, key, policy$base_ttl, now,
+                     reset = TRUE, bytes = if (need_bytes) value else NULL)
   .image_cache_enforce_capacity(.IMAGE_CACHE_ITEM, policy$base_capacity,
                                 policy$eviction, now, policy$base_ttl,
-                                 policy$base_bytes)
+                                policy$base_bytes)
   invisible(value)
 }
 
@@ -767,12 +807,13 @@ cache_set_transformed <- function(tkey, value, use_cache = TRUE) {
   tryCatch(update_cache_item(.IMAGE_TRANSFORM_CACHE_ITEM,
                              stats::setNames(list(value), tkey)),
            error = function(e) return(invisible(NULL)))
+  need_bytes <- is.finite(policy$transform_bytes)
   .image_cache_touch(.IMAGE_TRANSFORM_CACHE_ITEM, tkey, policy$transform_ttl,
-                     now, reset = TRUE, bytes = value)
+                     now, reset = TRUE, bytes = if (need_bytes) value else NULL)
   .image_cache_enforce_capacity(.IMAGE_TRANSFORM_CACHE_ITEM,
                                 policy$transform_capacity, policy$eviction,
                                 now, policy$transform_ttl,
-                                 policy$transform_bytes)
+                                policy$transform_bytes)
   invisible(value)
 }
 
@@ -785,7 +826,9 @@ cache_set_transformed <- function(tkey, value, use_cache = TRUE) {
 clear_image_cache <- function() {
   tryCatch(rm_cache_item(.IMAGE_CACHE_ITEM), error = function(e) invisible(NULL))
   tryCatch(rm_cache_item(.IMAGE_TRANSFORM_CACHE_ITEM), error = function(e) invisible(NULL))
-  for (item in c(.IMAGE_CACHE_ITEM, .IMAGE_TRANSFORM_CACHE_ITEM))
+  for (item in c(.IMAGE_CACHE_ITEM, .IMAGE_TRANSFORM_CACHE_ITEM,
+                 paste0(.IMAGE_CACHE_ITEM, "_finite_ttl"),
+                 paste0(.IMAGE_TRANSFORM_CACHE_ITEM, "_finite_ttl")))
     if (exists(item, envir = .IMAGE_CACHE_META, inherits = FALSE))
       rm(list = item, envir = .IMAGE_CACHE_META)
   .image_cache_stats_reset()
@@ -1051,9 +1094,11 @@ image_at <- function(images, i) {
 # process-global image caches or their use_cache semantics.
 prepare_image_batch <- function(img, colour = NULL, opacity = 1, angle = 0,
                                 image_fun = NULL, use_cache = TRUE,
-                                image_fun_key = NULL) {
+                                image_fun_key = NULL, return_keys = FALSE) {
   n <- max(length(img), length(colour), length(opacity), length(angle), 0L)
-  if (n == 0L) return(list())
+  if (n == 0L) {
+    return(if (isTRUE(return_keys)) list(images = list(), keys = character(0)) else list())
+  }
 
   recycle <- function(value, default) {
     if (is.null(value) || length(value) == 0L) {
@@ -1072,6 +1117,7 @@ prepare_image_batch <- function(img, colour = NULL, opacity = 1, angle = 0,
   path_keys <- new.env(hash = TRUE, parent = emptyenv())
   seen_objects <- list()
   prepared <- vector("list", n)
+  keys <- character(n)
 
   image_key <- function(value) {
     ## Character paths are common and can be keyed without digesting every
@@ -1109,6 +1155,7 @@ prepare_image_batch <- function(img, colour = NULL, opacity = 1, angle = 0,
       image_key(image), angle[i], colour[i], opacity[i],
       image_fun = image_fun, image_fun_key = image_fun_key
     )
+    keys[[i]] <- key
     if (exists(key, envir = memo, inherits = FALSE)) {
       prepared[i] <- list(get(key, envir = memo, inherits = FALSE))
       next
@@ -1124,7 +1171,11 @@ prepare_image_batch <- function(img, colour = NULL, opacity = 1, angle = 0,
     assign(key, value, envir = memo)
     prepared[i] <- list(value)
   }
-  prepared
+  if (isTRUE(return_keys)) {
+    list(images = prepared, keys = keys)
+  } else {
+    prepared
+  }
 }
 
 #### caching mechanism for images end ####
@@ -1143,9 +1194,25 @@ imageGrob <- function(x, y, size, img, colour, opacity, angle, adj, image_fun, h
                      asp=1, default.units='native', use_cache=TRUE,
                      width = NA_real_, height = NA_real_, image_fun_key = NULL,
                      prepared_image = NULL, prepared = FALSE,
-                     prepared_raster = NULL) {
+                     prepared_raster = NULL, prepared_ar = NA_real_) {
   if (is.character(img) && (length(img) != 1L || is.na(img))) {
     return(zeroGrob())
+  }
+
+  explicit_width <- length(width) == 1L && is.finite(width) && width > 0
+  explicit_height <- length(height) == 1L && is.finite(height) && height > 0
+  has_inf_size <- !explicit_width && !explicit_height &&
+                  length(size) == 1L && !is.na(size) && is.infinite(size) && size > 0
+
+  if (!has_inf_size) {
+    if (length(x) != 1L || !is.finite(as.numeric(x)) ||
+        length(y) != 1L || !is.finite(as.numeric(y))) {
+      return(zeroGrob())
+    }
+    if (!explicit_width && !explicit_height &&
+        (length(size) != 1L || is.na(size) || size <= 0)) {
+      return(zeroGrob())
+    }
   }
 
   # Use the panel-local prepared value when supplied; every call still builds
@@ -1163,7 +1230,14 @@ imageGrob <- function(x, y, size, img, colour, opacity, angle, adj, image_fun, h
   }
 
   is_magick <- methods::is(cached_img, "magick-image")
-  image_aspect <- if (is_magick && size != Inf) getAR2(cached_img) / asp else NA_real_
+  raw_ar <- if (is.finite(prepared_ar) && prepared_ar > 0) {
+    prepared_ar
+  } else if (is_magick && !(explicit_width && explicit_height) && !has_inf_size) {
+    getAR2(cached_img)
+  } else {
+    NA_real_
+  }
+  image_aspect <- if (is.finite(raw_ar)) raw_ar / asp else NA_real_
   raster_img <- if (!is.null(prepared_raster)) {
     prepared_raster
   } else if (is_magick) {
@@ -1172,15 +1246,12 @@ imageGrob <- function(x, y, size, img, colour, opacity, angle, adj, image_fun, h
     cached_img
   }
 
-  explicit_width <- length(width) == 1L && is.finite(width) && width > 0
-  explicit_height <- length(height) == 1L && is.finite(height) && height > 0
-
   ## A fully explicit box does not depend on the source image aspect ratio.
   if (explicit_width && explicit_height) {
     asp <- NULL
   } else if (is.finite(image_aspect)) {
     asp <- image_aspect
-  } else {
+  } else if (!has_inf_size) {
     asp <- getAR2(cached_img) / asp
   }
 
@@ -1197,7 +1268,7 @@ imageGrob <- function(x, y, size, img, colour, opacity, angle, adj, image_fun, h
     }
     width <- grob_width
     height <- grob_height
-  } else if (size == Inf) {
+  } else if (has_inf_size) {
     x <- 0.5; y <- 0.5; width <- 1; height <- 1
   } else if (by == "width") {
     width <- size * adj; height <- size / asp
@@ -1206,15 +1277,15 @@ imageGrob <- function(x, y, size, img, colour, opacity, angle, adj, image_fun, h
   }
 
   explicit_dimensions <- explicit_width || explicit_height
-  if (hjust == 0 || hjust == "left") {
+  if (isTRUE(hjust == 0) || isTRUE(hjust == "left")) {
     x <- x + width/2
-  } else if (hjust == 1 || hjust == "right") {
+  } else if (isTRUE(hjust == 1) || isTRUE(hjust == "right")) {
     x <- x - width/2
   }
 
   grob <- rasterGrob(
     x = x, y = y, image = raster_img, default.units = default.units,
-    height = height, width = if (explicit_dimensions || size == Inf) width else NULL
+    height = height, width = if (explicit_dimensions || has_inf_size) width else NULL
   )
   grob
 }

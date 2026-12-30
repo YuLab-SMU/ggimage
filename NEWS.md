@@ -1,3 +1,13 @@
+## ggimage 0.3.8.001
+
++ `geom_image()` and `geom_image_interactive()` compute `hjust` anchor shifts in true panel NPC width units (`asp * panel_aspect_ratio(coord, panel_params)`) instead of dividing NPC `size` by `diff(panel_params$x.range)`, keeping left/right alignment invariant to axis scale magnitude, `coord_flip()`, and `coord_fixed()`, and matching `geom_image_repel()` box geometry exactly
++ `geom_image()`, `geom_image_interactive()`, and `imageGrob()` return `zeroGrob()` cleanly on empty (`0`-row) panels, non-finite coordinates, and non-positive `size` values without erroring
++ `geom_phylopic()`, `geom_flag()`, `geom_worldcup2018()`, `geom_icon()`, `geom_pokemon()`, and `geom_emoji()` forward their `by` argument to `geom_image()`
++ `geom_subview()` isolates subviews to their own facet panels (including expression facets), evaluates expression aesthetics via `rlang::eval_tidy()`, supports discrete, transformed (`log10`/`reverse`), and `coord_flip()` axes via `GeomSubviewAnn`, handles `0`-row and `NA` rows safely, and attaches deferred layers without repeated `Reduce(+)` plot copies
++ `ggbackground()` evaluates expression `x`/`y` aesthetics and emits one anchor row per facet panel when faceted so `scales = "free"` panel ranges are never widened by another panel's anchor
++ `draw_key_image()` preserves non-square aspect ratios in `"image"` legend keys and scales `"point"` legend keys with mapped `size` values
++ batch drawing reuses per-panel transform keys across `GeomImage`, `GeomInteractiveImage`, `GeomImageRepel`, and `draw_key_image()` to memoize both `as.raster()` and `getAR2()` in `O(U)` without per-row re-fingerprinting, skips `O(K)` TTL pruning scans when TTL is infinite, and avoids intermediate mask copies in `image_read2()`
+
 ## ggimage 0.3.8
 
 + `geom_image()` and `geom_subview()` key the image cache on the pixels of a `magick` object instead of the PNG bytes of it. ImageMagick stamps a `tIME` chunk into those bytes, so the key of one and the same image changed when the two lookups happened to straddle a second boundary: the cache missed, the image was converted again, and `test-geom-subview-cache.R` failed -- on CRAN's Fedora machine only, because whether the two calls land in the same second depends on the machine's speed, not on the code

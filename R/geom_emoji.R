@@ -8,7 +8,7 @@
 ##' @author Guangchuang Yu
 geom_emoji <- function(mapping=NULL, data=NULL, inherit.aes=TRUE,
                        na.rm=FALSE, by="width", ...) {
-    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, ..., .fun = emoji)
+    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, by=by, ..., .fun = emoji)
 }
 
 emoji <- function(emoji) {

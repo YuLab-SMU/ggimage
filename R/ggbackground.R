@@ -21,84 +21,109 @@ ggbackground <- function(gg, background, ...) {
     ## The layer must not inherit the plot's global aesthetics: a mapping such
     ## as colour/alpha would otherwise be applied to the background once per
     ## observation and could tint or duplicate the image.
+    orig_labs <- tryCatch(ggplot2::get_labs(gg), error = function(e) gg$labels)
+    anchor <- ggbackground_anchor(gg)
     background_layer <- geom_image(
-        data = ggbackground_anchor(gg),
-        mapping = ggplot2::aes(
-            x = !!rlang::sym("x"),
-            y = !!rlang::sym("y")
-        ),
+        data = anchor$data,
+        mapping = anchor$mapping,
         inherit.aes = FALSE,
         image = background,
         size = Inf,
         ...
     )
     gg$layers <- c(list(background_layer), gg$layers)
+    if (is.null(gg$labels$x) && !is.null(orig_labs$x)) {
+        gg$labels$x <- orig_labs$x
+    }
+    if (is.null(gg$labels$y) && !is.null(orig_labs$y)) {
+        gg$labels$y <- orig_labs$y
+    }
     gg
 }
 
 ## The image fills the panel in npc and its x/y are never read -- with
 ## `size = Inf`, `imageGrob()` replaces them with the panel centre, so only the
 ## training of the scales depends on the values -- but the layer still needs one
-## row, and that row trains the scales: fixed values can extend the panel range
-## and cannot be mapped onto a discrete axis at all.  One of the plot's own
-## observations is therefore used, when it can be found.
-##
-## The columns are looked up in the plot-level mapping first and then in each
-## layer's own mapping.  Reading `gg$mapping` alone silently missed the common
-## `ggplot() + geom_point(data = d, aes(x, y))` idiom, where the aesthetics
-## never reach the plot: the code then fell back to the hard-coded `(0.5, 0.5)`
-## row, which widened the axis ranges, drew a phantom point at the panel corner
-## and aborted outright on a discrete axis.  Scanning the layers is preferred
-## over the `annotation_raster(-Inf, Inf, ...)` trick `geom_bgimage()` uses
-## because it keeps the background a `geom_image()` layer, exactly as before,
-## so plots that already work are unchanged -- that is also why the plot-level
-## mapping stays the first choice.
+## row (or one row per facet panel when faceted), and those rows train the
+## scales: fixed values can extend the panel range and cannot be mapped onto a
+## discrete axis at all, while omitting facet columns on a `scales = "free"`
+## faceted plot would inject panel 1's point into every other panel.
 ggbackground_anchor <- function(gg) {
-    candidates <- c(list(gg$data), lapply(gg$layers, function(l) l$data))
-    for (mapping in ggbackground_mappings(gg)) {
-        for (candidate in candidates) {
-            if (!is.data.frame(candidate) || !nrow(candidate)) next
-            if (!all(mapping %in% names(candidate))) next
-            x_value <- ggbackground_first(candidate[[mapping[[1L]]]])
-            y_value <- ggbackground_first(candidate[[mapping[[2L]]]])
-            if (!is.null(x_value) && !is.null(y_value)) {
-                return(data.frame(x = x_value, y = y_value))
-            }
+    is_faceted <- !is.null(gg$facet) && !inherits(gg$facet, "FacetNull")
+    facet_quos <- if (is_faceted) {
+        c(gg$facet$params$facets, gg$facet$params$rows, gg$facet$params$cols)
+    } else {
+        list()
+    }
+
+    pairs <- c(
+        list(list(mapping = gg$mapping, data = gg$data)),
+        lapply(gg$layers, function(l) {
+            l_map <- if (is.null(l$mapping)) gg$mapping else utils::modifyList(as.list(gg$mapping %||% list()), as.list(l$mapping))
+            l_dat <- if (is.data.frame(l$data)) l$data else gg$data
+            list(mapping = l_map, data = l_dat)
+        })
+    )
+    all_candidates <- Filter(function(d) is.data.frame(d) && nrow(d) > 0L,
+                             c(list(gg$data), lapply(gg$layers, function(l) l$data)))
+
+    try_resolve <- function(mapping, candidate) {
+        if (is.null(mapping) || is.null(mapping$x) || is.null(mapping$y)) return(NULL)
+        if (!is.data.frame(candidate) || nrow(candidate) == 0L) return(NULL)
+
+        x_col <- tryCatch(rlang::eval_tidy(mapping$x, candidate), error = function(e) NULL)
+        y_col <- tryCatch(rlang::eval_tidy(mapping$y, candidate), error = function(e) NULL)
+        if (is.null(x_col) || is.null(y_col)) return(NULL)
+        x_col <- rep(x_col, length.out = nrow(candidate))
+        y_col <- rep(y_col, length.out = nrow(candidate))
+        valid <- !is.na(x_col) & !is.na(y_col)
+        if (!any(valid)) return(NULL)
+
+        if (!is_faceted || length(facet_quos) == 0L) {
+            idx <- which(valid)[[1L]]
+            return(list(
+                data = data.frame(x = x_col[idx], y = y_col[idx]),
+                mapping = ggplot2::aes(x = !!rlang::sym("x"), y = !!rlang::sym("y"))
+            ))
+        }
+
+        ## Evaluate facet quosures (handles both plain columns and expressions
+        ## like `~ factor(cyl, levels = ...)`), selecting 1 valid row per facet group
+        f_vals <- lapply(facet_quos, function(fq) {
+            tryCatch(rlang::eval_tidy(fq, candidate), error = function(e) NULL)
+        })
+        if (any(vapply(f_vals, is.null, logical(1)))) {
+            idx <- which(valid)[[1L]]
+        } else {
+            f_keys <- do.call(paste, c(lapply(f_vals, function(v) rep(as.character(v), length.out = nrow(candidate))), list(sep = "\r")))
+            valid_idx <- which(valid)
+            idx <- valid_idx[!duplicated(f_keys[valid_idx])]
+        }
+
+        keep_cols <- names(candidate)[!vapply(candidate, is.list, logical(1))]
+        out_df <- as.data.frame(candidate[idx, keep_cols, drop = FALSE], stringsAsFactors = FALSE)
+        out_df[[".ggbg_x"]] <- x_col[idx]
+        out_df[[".ggbg_y"]] <- y_col[idx]
+        rownames(out_df) <- NULL
+        list(
+            data = out_df,
+            mapping = ggplot2::aes(x = !!rlang::sym(".ggbg_x"), y = !!rlang::sym(".ggbg_y"))
+        )
+    }
+
+    for (pr in pairs) {
+        res <- try_resolve(pr$mapping, pr$data)
+        if (!is.null(res)) return(res)
+        for (cand in all_candidates) {
+            res <- try_resolve(pr$mapping, cand)
+            if (!is.null(res)) return(res)
         }
     }
+
     ## nothing usable was found: keep the historical data point so that a plot
     ## without any x/y mapping still draws its background
-    data.frame(x = 0.5, y = 0.5)
-}
-
-## The `c(x, y)` column names a mapping names, if it names any: the plot-level
-## mapping first, then every layer's own mapping in draw order.
-ggbackground_mappings <- function(gg) {
-    mappings <- c(list(gg$mapping), lapply(gg$layers, function(l) l$mapping))
-    out <- list()
-    for (mapping in mappings) {
-        x_name <- ggbackground_column(mapping$x)
-        y_name <- ggbackground_column(mapping$y)
-        if (!is.null(x_name) && !is.null(y_name)) {
-            out[[length(out) + 1L]] <- c(x_name, y_name)
-        }
-    }
-    out
-}
-
-ggbackground_column <- function(mapping) {
-    ## `aes()` stores its bindings as quosures since ggplot2 3.4, and a quosure
-    ## is a formula, not the symbol it wraps, so the symbol has to be taken out
-    ## before it can name a column.
-    if (rlang::is_quosure(mapping)) {
-        mapping <- rlang::quo_get_expr(mapping)
-    }
-    if (!is.symbol(mapping)) return(NULL)
-    as.character(mapping)
-}
-
-ggbackground_first <- function(column) {
-    position <- which(!is.na(column))
-    if (!length(position)) return(NULL)
-    column[[position[[1L]]]]
+    list(
+        data = data.frame(x = 0.5, y = 0.5),
+        mapping = ggplot2::aes(x = !!rlang::sym("x"), y = !!rlang::sym("y"))
+    )
 }

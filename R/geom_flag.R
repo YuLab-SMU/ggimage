@@ -13,7 +13,7 @@ geom_flag <- function(mapping=NULL,
                     by="width", 
                     ...) {
   
-    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, ..., .fun = flag)
+    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, by=by, ..., .fun = flag)
 }
 
 ## Build the flag URL without validating the host, only the code.  Kept
@@ -106,6 +106,6 @@ worldcup2018 <- function(country) {
 ##' @author Guangchuang Yu
 geom_worldcup2018 <-  function(mapping=NULL, data=NULL, inherit.aes=TRUE,
                                na.rm=FALSE, by="width", ...) {
-    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, ..., .fun = worldcup2018)
+    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, by=by, ..., .fun = worldcup2018)
 }
 

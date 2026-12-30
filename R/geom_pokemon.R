@@ -13,7 +13,7 @@
 ##' @author Guangchuang Yu
 geom_pokemon <- function(mapping=NULL, data=NULL, inherit.aes=TRUE,
                        na.rm=FALSE, by="width", ...) {
-    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, ..., .fun = pokemon)
+    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, by=by, ..., .fun = pokemon)
 }
 
 pokemon <- function(id) {
