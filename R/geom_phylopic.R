@@ -11,7 +11,7 @@
 geom_phylopic <- function(mapping=NULL, data=NULL, inherit.aes=TRUE,
                        na.rm=FALSE, by="width", 
                        image_fun = function(x)magick::image_background(x, color = "none", flatten = FALSE), ...) {
-    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, image_fun = image_fun, ..., .fun = phylopic)
+    geom_image(mapping, data, inherit.aes=inherit.aes, na.rm=na.rm, by=by, image_fun = image_fun, ..., .fun = phylopic)
 }
 
 ##' download phylopic images

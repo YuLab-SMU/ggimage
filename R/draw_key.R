@@ -134,21 +134,18 @@ draw_key_image <- function(data, params, size) {
         ## A legend may request several keys for the same image transform.
         ## `rasterGrob()` converts magick images with `as.raster()` on every
         ## call, so retain that raster only for this one key construction.
-        prepared <- prepare_image_batch(
+        batch <- prepare_image_batch(
             img = img_list,
             colour = colour,
             opacity = opacity,
             angle = rep(0, n),
             image_fun = params$image_fun,
-            use_cache = TRUE
+            use_cache = TRUE,
+            return_keys = TRUE
         )
+        prepared <- batch$images
+        batch_keys <- batch$keys
         raster_images <- new.env(hash = TRUE, parent = emptyenv())
-        raster_key_for <- function(i) {
-            image_transform_key(
-                image_cache_key(prepared[[i]]),
-                0, NULL, NULL, NULL
-            )
-        }
         grobs <- lapply(seq_len(n), function(i) {
             key_img <- prepared[[i]]
             if (is.null(key_img)) {
@@ -156,7 +153,7 @@ draw_key_image <- function(data, params, size) {
             }
 
             if (methods::is(key_img, "magick-image")) {
-                raster_key <- raster_key_for(i)
+                raster_key <- batch_keys[[i]]
                 if (exists(raster_key, envir = raster_images, inherits = FALSE)) {
                     key_raster <- get(raster_key, envir = raster_images,
                                       inherits = FALSE)
@@ -168,16 +165,34 @@ draw_key_image <- function(data, params, size) {
                 key_raster <- key_img
             }
 
+            r_dim <- dim(key_raster)
+            if (!is.null(r_dim) && length(r_dim) >= 2L &&
+                r_dim[1L] > 0L && r_dim[2L] > 0L) {
+                ar <- r_dim[2L] / r_dim[1L]
+                kw <- min(1, ar)
+                kh <- min(1, 1 / ar)
+            } else {
+                kw <- 1
+                kh <- 1
+            }
+
             rasterGrob(
                 0.5, 0.5,
                 image = key_raster,
-                width = 1,
-                height = 1
+                width = kw,
+                height = kh
             )
         })
     } else {
         colour <- key_colour(data$colour, n, "black")
         if (kt == "point") {
+            raw_sz <- if ("size" %in% names(data) && !is.null(data$size)) {
+                rep(suppressWarnings(as.numeric(data$size)), length.out = n)
+            } else {
+                rep(0.05, n)
+            }
+            raw_sz[!is.finite(raw_sz) | raw_sz <= 0] <- 0.05
+            pt_sizes <- pmin(pmax(3 * (raw_sz / 0.05), 0.75), 24) * ggplot2::.pt
             grobs <- lapply(seq_len(n), function(i) {
                 pointsGrob(
                     0.5, 0.5,
@@ -185,7 +200,7 @@ draw_key_image <- function(data, params, size) {
                     gp = gpar (
                         col = alpha(colour[i], opacity[i]),
                         fill = alpha(colour[i], opacity[i]),
-                        fontsize = 3 * ggplot2::.pt,
+                        fontsize = pt_sizes[i],
                         lwd = 0.94
                         )
                 )

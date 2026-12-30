@@ -75,9 +75,7 @@
 ##' inherited from `ggplot()` can be seen; what is missing from both places is
 ##' reported then, at the `+`, with the same message.
 ##'
-##' @importFrom ggplot2 annotation_custom
 ##' @importFrom ggplot2 ggplot_add
-##' @importFrom ggplot2 aes_
 ##' @importFrom tibble as_tibble
 ##' @importFrom tibble tibble
 ##' @importFrom ggplotify as.grob
@@ -154,7 +152,11 @@ ggplot_add.subview <- function(object, plot, object_name, ...) {
         x = object$x, y = object$y, subview = object$subview,
         width = object$width, height = object$height,
         plot_data = plot$data, plot_mapping = plot$mapping)
-    Reduce(function(p, layer) p + layer, layers, init = plot)
+    if (length(layers) == 0L) {
+        return(plot)
+    }
+    plot$layers <- c(plot$layers, layers)
+    plot
 }
 
 ## A deferred geom_subview() is not a layer until it is added to a plot, and a
@@ -166,6 +168,107 @@ print.subview <- function(x, ...) {
          "x, y or subview from the plot's own mapping or data, which only ",
          "exist once it is used with +.", call. = FALSE)
 }
+
+.eval_subview_aes <- function(quo_or_expr, data) {
+    if (rlang::is_quosure(quo_or_expr)) {
+        return(rlang::eval_tidy(quo_or_expr, data))
+    }
+    sym_name <- ggfun::get_aes_var(list(v = quo_or_expr), "v")
+    if (!is.null(sym_name) && sym_name %in% names(data)) {
+        return(data[[sym_name]])
+    }
+    rlang::eval_tidy(quo_or_expr, data)
+}
+
+.subview_annotation_id <- local({
+    i <- 0L
+    function() {
+        i <<- i + 1L
+        i
+    }
+})
+
+##' @importFrom ggplot2 GeomCustomAnn StatIdentity PositionIdentity zeroGrob
+GeomSubviewAnn <- ggproto("GeomSubviewAnn", ggplot2::GeomCustomAnn,
+    draw_panel = function(data, panel_params, coord, grob,
+                          xmin, xmax, ymin, ymax,
+                          x_orig = NULL, y_orig = NULL,
+                          width = NULL, height = NULL) {
+        if (is.null(data) || nrow(data) == 0L || is.null(grob) ||
+            inherits(grob, "zeroGrob")) {
+            return(ggplot2::zeroGrob())
+        }
+        if (!inherits(coord, "CoordCartesian")) {
+            stop("geom_subview() only works with Cartesian coordinates.", call. = FALSE)
+        }
+
+        pp_x_sc <- if (!is.null(panel_params$x)) panel_params$x$scale else NULL
+        pp_y_sc <- if (!is.null(panel_params$y)) panel_params$y$scale else NULL
+        swapped <- (!is.null(pp_x_sc) && "y" %in% pp_x_sc$aesthetics) ||
+                   inherits(coord, "CoordFlip")
+        x_scale <- if (swapped) pp_y_sc else pp_x_sc
+        y_scale <- if (swapped) pp_x_sc else pp_y_sc
+
+        resolve_axis <- function(scale_obj, orig_val, span, lo_num, hi_num) {
+            if (length(span) != 1L || !is.finite(span) || span <= 0) {
+                return(c(NA_real_, NA_real_))
+            }
+            if (!is.null(scale_obj) && scale_obj$is_discrete()) {
+                if (is.null(orig_val) || length(orig_val) == 0L || is.na(orig_val)) {
+                    return(c(NA_real_, NA_real_))
+                }
+                if (is.factor(orig_val)) orig_val <- as.character(orig_val)
+                center <- if (is.numeric(orig_val)) {
+                    as.numeric(orig_val)
+                } else {
+                    as.numeric(scale_obj$map(orig_val))
+                }
+                return(c(center - span / 2, center + span / 2))
+            }
+            if (!is.null(scale_obj) && !is.null(orig_val) &&
+                length(orig_val) == 1L && !is.na(orig_val)) {
+                lo_raw <- tryCatch(orig_val - span / 2, error = function(e) NA_real_)
+                hi_raw <- tryCatch(orig_val + span / 2, error = function(e) NA_real_)
+                t_lo <- suppressWarnings(tryCatch(as.numeric(scale_obj$transform(lo_raw)),
+                                                  error = function(e) NA_real_))
+                t_hi <- suppressWarnings(tryCatch(as.numeric(scale_obj$transform(hi_raw)),
+                                                  error = function(e) NA_real_))
+                if (length(t_lo) == 1L && is.finite(t_lo) &&
+                    length(t_hi) == 1L && is.finite(t_hi)) {
+                    return(c(t_lo, t_hi))
+                }
+                t_c <- suppressWarnings(tryCatch(as.numeric(scale_obj$transform(orig_val)),
+                                                 error = function(e) NA_real_))
+                if (length(t_c) == 1L && is.finite(t_c)) {
+                    return(c(t_c - span / 2, t_c + span / 2))
+                }
+                return(c(NA_real_, NA_real_))
+            }
+            c(lo_num, hi_num)
+        }
+
+        xr <- resolve_axis(x_scale, x_orig, width, xmin, xmax)
+        yr <- resolve_axis(y_scale, y_orig, height, ymin, ymax)
+        if (any(!is.finite(c(xr, yr)))) {
+            return(ggplot2::zeroGrob())
+        }
+
+        pts <- coord$transform(data.frame(x = xr, y = yr), panel_params)
+        rx <- range(pts$x, na.rm = TRUE)
+        ry <- range(pts$y, na.rm = TRUE)
+        if (any(!is.finite(c(rx, ry)))) {
+            return(ggplot2::zeroGrob())
+        }
+
+        vp <- grid::viewport(
+            x = mean(rx), y = mean(ry),
+            width = diff(rx), height = diff(ry),
+            just = c("center", "center")
+        )
+        grid::editGrob(grob, vp = vp,
+                       name = paste(grob$name, .subview_annotation_id()))
+    }
+)
 
 ## Build the annotation layers once the aesthetics are known.  The layer's own
 ## mapping wins over the plot's, and its own data over the plot's; the errors
@@ -191,7 +294,12 @@ print.subview <- function(x, ...) {
     }
 
     if (is.null(data)) {
-        data <- tibble(x = x, y = y)
+        n_pos <- max(length(x), length(y), 0L)
+        if (n_pos == 0L && !is.null(x) && !is.null(y)) {
+            data <- tibble(x = numeric(0), y = numeric(0))
+        } else {
+            data <- tibble(x = x, y = y)
+        }
     } else if (!inherits(data, 'tbl')) {
         data <- as_tibble(data)
     }
@@ -221,47 +329,86 @@ print.subview <- function(x, ...) {
              "  * geom_subview(subview = subview, x = x, y = y)",
              call. = FALSE)
     }
+
+    n_rows <- nrow(data)
+    if (n_rows == 0L) {
+        return(list())
+    }
+
     if (is.null(mapping$subview)) {
-        if (!inherits(subview, "list")) {
+        if (!is.list(subview) || inherits(subview, c("grob", "ggplot", "magick-image"))) {
             subview <- list(subview)
         }
-        data$subview <- subview
+        sv_list <- rep(subview, length.out = n_rows)
     } else {
-        sv_var <- get_aes_var(mapping, 'subview')
-        data$subview <- data[[sv_var]]
+        sv_raw <- .eval_subview_aes(mapping$subview, data)
+        if (!is.list(sv_raw) || inherits(sv_raw, c("grob", "ggplot", "magick-image"))) {
+            sv_raw <- as.list(sv_raw)
+        }
+        sv_list <- rep(sv_raw, length.out = n_rows)
     }
 
-    xvar <- get_aes_var(mapping, 'x')
-    yvar <- get_aes_var(mapping, 'y')
+    x_vals <- rep(.eval_subview_aes(mapping$x, data), length.out = n_rows)
+    y_vals <- rep(.eval_subview_aes(mapping$y, data), length.out = n_rows)
 
-    if (is.null(mapping$width)) {
-        data$width <- width
+    w_vals <- if (is.null(mapping$width)) {
+        rep(as.numeric(width), length.out = n_rows)
     } else {
-        width_var <- get_aes_var(mapping, 'width')
-        data$width <- data[[width_var]]
+        rep(as.numeric(.eval_subview_aes(mapping$width, data)), length.out = n_rows)
     }
 
-    if (is.null(mapping$height)) {
-        data$height <- height
+    h_vals <- if (is.null(mapping$height)) {
+        rep(as.numeric(height), length.out = n_rows)
     } else {
-        height_var <- get_aes_var(mapping, 'height')
-        data$height <- data[[height_var]]
+        rep(as.numeric(.eval_subview_aes(mapping$height, data)), length.out = n_rows)
     }
 
+    is_num_like <- function(v) is.numeric(v) || inherits(v, c("Date", "POSIXt"))
+    xmin_vec <- if (is_num_like(x_vals)) as.numeric(x_vals) - w_vals / 2 else rep(NA_real_, n_rows)
+    xmax_vec <- if (is_num_like(x_vals)) as.numeric(x_vals) + w_vals / 2 else rep(NA_real_, n_rows)
+    ymin_vec <- if (is_num_like(y_vals)) as.numeric(y_vals) - h_vals / 2 else rep(NA_real_, n_rows)
+    ymax_vec <- if (is_num_like(y_vals)) as.numeric(y_vals) + h_vals / 2 else rep(NA_real_, n_rows)
 
-    data$xmin <- data[[xvar]] - data$width/2
-    data$xmax <- data[[xvar]] + data$width/2
-    data$ymin <- data[[yvar]] - data$height/2
-    data$ymax <- data[[yvar]] + data$height/2
+    ## Preserve non-list columns on each 1-row layer frame so FacetWrap and
+    ## FacetGrid (including computed facet expressions) route each subview only
+    ## to its own panel instead of duplicating across all panels.
+    keep_cols <- names(data)[!vapply(data, is.list, logical(1))]
+    base_df <- if (length(keep_cols) > 0L) {
+        as.data.frame(data[, keep_cols, drop = FALSE], stringsAsFactors = FALSE)
+    } else {
+        data.frame(.subview_row = seq_len(n_rows))
+    }
 
     grob_for_subview <- .subview_grob_memo()
-    lapply(1:nrow(data), function(i) {
-        annotation_custom(
-            grob_for_subview(data$subview[[i]]),
-            xmin = data$xmin[i],
-            xmax = data$xmax[i],
-            ymin = data$ymin[i],
-            ymax = data$ymax[i])
+    lapply(seq_len(n_rows), function(i) {
+        sv_i <- sv_list[[i]]
+        xi <- x_vals[i]
+        yi <- y_vals[i]
+        wi <- w_vals[i]
+        hi <- h_vals[i]
+        invalid_geom <- is.null(sv_i) || is.na(xi) || is.na(yi) ||
+            !is.finite(wi) || wi <= 0 || !is.finite(hi) || hi <= 0
+        grob_i <- if (invalid_geom) ggplot2::zeroGrob() else grob_for_subview(sv_i)
+        ggplot2::layer(
+            geom = GeomSubviewAnn,
+            stat = ggplot2::StatIdentity,
+            data = base_df[i, , drop = FALSE],
+            mapping = NULL,
+            position = ggplot2::PositionIdentity,
+            show.legend = FALSE,
+            inherit.aes = FALSE,
+            params = list(
+                grob = grob_i,
+                xmin = xmin_vec[i],
+                xmax = xmax_vec[i],
+                ymin = ymin_vec[i],
+                ymax = ymax_vec[i],
+                x_orig = xi,
+                y_orig = yi,
+                width = wi,
+                height = hi
+            )
+        )
     })
 }
 

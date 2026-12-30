@@ -43,9 +43,10 @@ importFrom(ggfun,get_aes_var)
 importFrom(ggplot2,
   "%+replace%",
   Geom,
+  GeomCustomAnn,
+  PositionIdentity,
+  StatIdentity,
   aes,
-  aes_,
-  annotation_custom,
   element_rect,
   ggplot,
   ggplot_add,
@@ -54,7 +55,8 @@ importFrom(ggplot2,
   last_plot,
   layer,
   theme,
-  theme_void
+  theme_void,
+  zeroGrob
 )
 importFrom(ggplotify,
   as.ggplot,

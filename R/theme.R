@@ -37,7 +37,6 @@ theme_transparent <- function(...) {
 ##' @param base_size font size
 ##' @param base_family font family
 ##' @importFrom ggplot2 %+replace%
-##' @importFrom ggplot2 aes_
 ##' @importFrom ggplot2 theme_void
 ##' @return ggplot2 theme
 ##' @export

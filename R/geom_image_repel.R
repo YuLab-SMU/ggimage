@@ -281,6 +281,7 @@ image_repel_boxes <- function(data, panel_params, coord, by = "width", asp = 1,
     }
 
     panel_ar <- panel_aspect_ratio(coord, panel_params)
+    need_ar <- integer(0)
     for (i in seq_len(n)) {
         img <- image_at(data$image, i)
         size <- data$size[i]
@@ -289,7 +290,7 @@ image_repel_boxes <- function(data, panel_params, coord, by = "width", asp = 1,
         ## rejects NA and empty paths and NULL rows, and leaves a magick object
         ## alone instead of warning on its external pointer.
         if (is_invalid(img) || length(size) != 1L || is.na(size) ||
-            !is.finite(size)) {
+            !is.finite(size) || size <= 0) {
             next
         }
 
@@ -301,31 +302,58 @@ image_repel_boxes <- function(data, panel_params, coord, by = "width", asp = 1,
             boxes$keep[i] <- TRUE
             next
         }
+        need_ar <- c(need_ar, i)
+    }
 
-        ## the aspect ratio of the image is needed, both to complete an
-        ## explicit dimension and to turn `size` into a box
-        prepared <- prepare_image(img, colour = NULL, opacity = 1,
-                                  angle = data$angle[i], image_fun = image_fun,
-                                  use_cache = use_cache)
-        if (is.null(prepared)) next
-        ar <- getAR2(prepared)
-        if (!is.finite(ar) || ar <= 0) next
-
-        ## `imageGrob()` uses `ar / asp` as the aspect of the image
-        ratio <- ar / asp
-        if (!is.na(w)) {
-            h <- w / ratio
-        } else if (!is.na(h)) {
-            w <- h * ratio
+    if (length(need_ar) > 0L) {
+        sub_imgs <- if (is.list(data$image) && !is.data.frame(data$image)) {
+            data$image[need_ar]
         } else {
-            ## `size` gives the height of the image, the width is derived by
-            ## grid from the height and the physical aspect of the panel
-            h <- if (by == "width") size / ratio else size
-            w <- h * ar * panel_ar
+            data$image[need_ar]
         }
-        boxes$width[i] <- w + box.padding
-        boxes$height[i] <- h + box.padding
-        boxes$keep[i] <- TRUE
+        sub_angles <- if ("angle" %in% names(data)) data$angle[need_ar] else rep(0, length(need_ar))
+        batch <- prepare_image_batch(
+            img = sub_imgs,
+            colour = NULL,
+            opacity = 1,
+            angle = sub_angles,
+            image_fun = image_fun,
+            use_cache = use_cache,
+            return_keys = TRUE
+        )
+        ar_memo <- new.env(hash = TRUE, parent = emptyenv())
+
+        for (k in seq_along(need_ar)) {
+            i <- need_ar[[k]]
+            prepared <- batch$images[[k]]
+            if (is.null(prepared)) next
+            bkey <- batch$keys[[k]]
+            if (exists(bkey, envir = ar_memo, inherits = FALSE)) {
+                ar <- get(bkey, envir = ar_memo, inherits = FALSE)
+            } else {
+                ar <- getAR2(prepared)
+                assign(bkey, ar, envir = ar_memo)
+            }
+            if (!is.finite(ar) || ar <= 0) next
+
+            w <- explicit_width[i]
+            h <- explicit_height[i]
+            ## `imageGrob()` uses `ar / asp` as the aspect of the image
+            ratio <- ar / asp
+            if (!is.na(w)) {
+                h <- w / ratio
+            } else if (!is.na(h)) {
+                w <- h * ratio
+            } else {
+                ## `size` gives the height of the image, the width is derived by
+                ## grid from the height and the physical aspect of the panel
+                h <- if (by == "width") size / ratio else size
+                w <- h * ar * panel_ar
+            }
+            boxes$width[i] <- w + box.padding
+            boxes$height[i] <- h + box.padding
+            boxes$keep[i] <- TRUE
+        }
     }
 
     ## the shift is relative to the width that is actually *drawn*, which is the

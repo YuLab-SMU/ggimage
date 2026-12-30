@@ -54,12 +54,16 @@ image_read2 <- function(path, ..., cut_empty_space = TRUE) {
     ## two dimensions".
     mask_rows <- bitmap_dim[[2L]]
     mask_cols <- bitmap_dim[[3L]]
-    non_white <- matrix(FALSE, nrow = mask_rows, ncol = mask_cols)
-    for (channel in seq_len(min(n_channels, 3L))) {
-        non_white <- non_white |
-            matrix(frame[channel, , ] != as.raw(255L),
-                   nrow = mask_rows, ncol = mask_cols)
+    raw_255 <- as.raw(255L)
+    n_rgb <- min(n_channels, 3L)
+    non_white <- frame[1L, , ] != raw_255
+    if (n_rgb >= 2L) {
+        non_white <- non_white | (frame[2L, , ] != raw_255)
     }
+    if (n_rgb >= 3L) {
+        non_white <- non_white | (frame[3L, , ] != raw_255)
+    }
+    dim(non_white) <- c(mask_rows, mask_cols)
 
     row_keep <- rowSums(non_white) > 0L
     col_keep <- colSums(non_white) > 0L

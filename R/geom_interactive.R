@@ -78,6 +78,9 @@ GeomInteractiveImage <- ggproto(
                         height = NULL,
                         .ipar = IPAR_NAMES
                         ){
+    if (is.null(data) || nrow(data) == 0L) {
+        return(zeroGrob())
+    }
     if (!.check_ipar_params(data)){
         return(GeomImage$draw_panel(data, panel_params, coord, by, na.rm,
                                     .fun, image_fun, hjust, nudge_x, nudge_y,
@@ -85,6 +88,9 @@ GeomInteractiveImage <- ggproto(
         )
     }
     data <- GeomImage$make_image_data(data, panel_params, coord, .fun, nudge_x, nudge_y)
+    if (is.null(data) || nrow(data) == 0L) {
+        return(zeroGrob())
+    }
     widths <- resolve_image_dimension(
       if ("width" %in% names(data)) data$width else NULL, width, nrow(data)
     )
@@ -92,17 +98,43 @@ GeomInteractiveImage <- ggproto(
       if ("height" %in% names(data)) data$height else NULL, height, nrow(data)
     )
     image_fun_key <- if (use_cache) image_fun_cache_key(image_fun) else NULL
-    adjs <- GeomImage$build_adjust(data, panel_params, by)
-    prepared_images <- prepare_image_batch(
+    adjs <- GeomImage$build_adjust(data, panel_params, by, coord = coord, asp = asp)
+    batch <- prepare_image_batch(
       img = data$image,
       colour = if ("colour" %in% names(data)) data$colour else NULL,
       opacity = if ("alpha" %in% names(data)) data$alpha else 1,
       angle = if ("angle" %in% names(data)) data$angle else 0,
       image_fun = image_fun,
       use_cache = use_cache,
-      image_fun_key = image_fun_key
+      image_fun_key = image_fun_key,
+      return_keys = TRUE
     )
+    prepared_images <- batch$images
+    batch_keys <- batch$keys
+    raster_images <- new.env(hash = TRUE, parent = emptyenv())
+    aspect_ratios <- new.env(hash = TRUE, parent = emptyenv())
     grobs <- lapply(seq_len(nrow(data)), function(i){
+         prepared_image <- prepared_images[[i]]
+         raster_image <- prepared_image
+         prep_ar <- NA_real_
+         if (!is.null(prepared_image) &&
+             methods::is(prepared_image, "magick-image")) {
+           rkey <- batch_keys[[i]]
+           if (exists(rkey, envir = aspect_ratios, inherits = FALSE)) {
+             prep_ar <- get(rkey, envir = aspect_ratios, inherits = FALSE)
+           } else {
+             prep_ar <- getAR2(prepared_image)
+             assign(rkey, prep_ar, envir = aspect_ratios)
+           }
+           if (!is.na(data$size[i]) && data$size[i] != Inf) {
+             if (exists(rkey, envir = raster_images, inherits = FALSE)) {
+               raster_image <- get(rkey, envir = raster_images, inherits = FALSE)
+             } else {
+               raster_image <- as.raster(prepared_image)
+               assign(rkey, raster_image, envir = raster_images)
+             }
+           }
+         }
          gb <- imageGrob(x = data$x[i],
                    y = data$y[i],
                    size = data$size[i],
@@ -112,15 +144,17 @@ GeomInteractiveImage <- ggproto(
                    angle = data$angle[i],
                    adj = adjs[i],
                    image_fun = image_fun,
-                    image_fun_key = image_fun_key,
+                   image_fun_key = image_fun_key,
                    hjust = hjust,
                    by = by,
                    asp = asp,
                    use_cache = use_cache,
-                    width = widths[i],
-                    height = heights[i],
-                   prepared_image = prepared_images[[i]],
-                   prepared = TRUE
+                   width = widths[i],
+                   height = heights[i],
+                   prepared_image = prepared_image,
+                   prepared = TRUE,
+                   prepared_raster = raster_image,
+                   prepared_ar = prep_ar
          )
          gb <- add_interactive_attrs(gb, data[i,], ipar=.ipar)
          return(gb)
